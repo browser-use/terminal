@@ -157,7 +157,7 @@ impl PythonWorker {
                 "--with",
                 "fetch-use==0.4.0",
                 "--with",
-                "pillow==12.2.0",
+                "pillow==13.0.0",
                 "python",
             ];
             if let Ok(worker) = Self::start_with_program_args(
