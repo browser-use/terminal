@@ -17,7 +17,7 @@ You are the agent; you drive the browser.
 uname -s                 # Darwin or Linux. Windows: use WSL; native Windows is not supported yet.
 command -v curl || command -v wget
 command -v tar
-python3 --version        # need 3.11.5+
+python3 --version        # need 3.9+
 ```
 
 If `python3` is missing: macOS → `xcode-select --install` (or `brew install python3`);
