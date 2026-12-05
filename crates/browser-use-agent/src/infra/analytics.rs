@@ -143,8 +143,8 @@ fn scrub_secrets(value: &mut Value) {
         Value::String(text) => {
             let secret = SECRET.get_or_init(|| {
                 Regex::new(concat!(
-                    r"(bu_|bucdp_)[A-Za-z0-9_-]{43,}",
-                    r"|(whsec_)[A-Za-z0-9+/=_-]{32,}",
+                    r"(bu_|bucdp_)[A-Za-z0-9_-]{33,}",
+                    r"|(whsec_)[A-Za-z0-9+/=_%-]{32,}",
                     r"|(eyJ)[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
                 ))
                 .expect("valid secret pattern")
