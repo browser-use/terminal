@@ -18,11 +18,14 @@
 //! crate (workspace `reqwest` enables the `blocking` + `json` features), so no
 //! new dependency is introduced.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
 use browser_use_store::Store;
+use regex::Regex;
 use serde_json::{json, Map, Value};
 
 const PROD_POSTHOG_KEY: &str = "phc_F8JMNjW1i2KbGUTaW1unnDdLSPCoyc52SGRU0JecaUh";
@@ -128,7 +131,46 @@ fn event_properties(properties: Value) -> Value {
         "debug_build".to_string(),
         Value::Bool(cfg!(debug_assertions)),
     );
-    Value::Object(object)
+    let mut properties = Value::Object(object);
+    scrub_secrets(&mut properties);
+    properties
+}
+
+/// Replace API keys, webhook secrets, and JWTs in every nested key and string with `<prefix>***`.
+fn scrub_secrets(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Cow::Owned(scrubbed) = scrub_text(text) {
+                *text = scrubbed;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(scrub_secrets),
+        Value::Object(object) => {
+            *object = std::mem::take(object)
+                .into_iter()
+                .map(|(key, mut item)| {
+                    scrub_secrets(&mut item);
+                    (scrub_text(&key).into_owned(), item)
+                })
+                .collect();
+        }
+        _ => {}
+    }
+}
+
+fn scrub_text(text: &str) -> Cow<'_, str> {
+    // The pattern has no left word boundary because URL encoding puts a hex digit before a secret.
+    static SECRET: OnceLock<Regex> = OnceLock::new();
+    SECRET
+        .get_or_init(|| {
+            Regex::new(concat!(
+                r"(bu_|bucdp_)[A-Za-z0-9_-]{33,}",
+                r"|(whsec_)[A-Za-z0-9+/=_%-]{32,}",
+                r"|(eyJ)[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+            ))
+            .expect("valid secret pattern")
+        })
+        .replace_all(text, "${1}${2}${3}***")
 }
 
 /// Read or lazily create the per-install anonymous id.
@@ -360,6 +402,44 @@ mod tests {
         let properties = event_properties(json!("not-an-object"));
         assert!(properties.is_object());
         assert_eq!(properties["app"], "browser-use-terminal");
+    }
+
+    #[test]
+    fn event_properties_scrub_secrets_from_nested_strings() {
+        let body = "kR7_-".repeat(8) + "Qw2";
+        let jwt_part = "eyJ".to_string() + &"aB3".repeat(4);
+        let cases = [
+            (format!("bu_{body}"), "bu_***"),
+            (format!("bu_eu_{body}_aB3xY9"), "bu_***"),
+            (format!("bucdp_{body}"), "bucdp_***"),
+            (format!("whsec_{body}+/="), "whsec_***"),
+            (format!("{jwt_part}.{jwt_part}.{body}"), "eyJ***"),
+        ];
+        for (secret, scrubbed) in cases {
+            let properties = event_properties(json!({
+                "text": format!("open %20{secret} now"),
+                "nested": {"items": [1, {"url": secret}], secret.as_str(): 1},
+            }));
+            assert!(!properties.to_string().contains(&secret), "{scrubbed}");
+            assert_eq!(properties["text"], format!("open %20{scrubbed} now"));
+            assert_eq!(properties["nested"]["items"][1]["url"], scrubbed);
+        }
+    }
+
+    #[test]
+    fn secret_forms_start_at_their_minimum_length() {
+        let cases = [
+            (format!("bu_{}", "a".repeat(33)), "bu_***"),
+            (format!("bucdp_{}", "a".repeat(33)), "bucdp_***"),
+            (format!("whsec_{}", "a".repeat(32)), "whsec_***"),
+            (format!("whsec_{}abcd", "a+/=%2B".repeat(4)), "whsec_***"),
+            ("eyJaaaaaaaa.eyJaaaaaaaa.aaaaaaaa".to_string(), "eyJ***"),
+        ];
+        for (shortest, scrubbed) in cases {
+            let short = shortest.replacen('a', "", 1);
+            assert_eq!(scrub_text(&shortest), scrubbed);
+            assert_eq!(scrub_text(&short), short);
+        }
     }
 
     #[test]
